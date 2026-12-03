@@ -1,7 +1,8 @@
 __pycache__/
 *.pyc
 .env
-chroma_db/
+qdrant_db/
+.gradio/
 venv/
 app.log
 .DS_Store

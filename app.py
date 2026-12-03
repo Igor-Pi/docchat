@@ -159,17 +159,17 @@ def main():
                     raise ValueError("❌ No documents uploaded")
 
                 current_hashes = _get_file_hashes(uploaded_files)
-                
+
                 if state["retriever"] is None or current_hashes != state["file_hashes"]:
                     logger.info("Processing new/changed documents...")
                     chunks = processor.process(uploaded_files)
-                    retriever = retriever_builder.build_hybrid_retriever(chunks)
-                    
+                    retriever_builder.build_hybrid_retriever(chunks)
+
                     state.update({
                         "file_hashes": current_hashes,
-                        "retriever": retriever
+                        "retriever": retriever_builder
                     })
-                
+
                 result = workflow.full_pipeline(
                     question=question_text,
                     retriever=state["retriever"]
@@ -195,6 +195,7 @@ def _get_file_hashes(uploaded_files: List) -> frozenset:
     for file in uploaded_files:
         with open(file.name, "rb") as f:
             hashes.add(hashlib.sha256(f.read()).hexdigest())
+
     return frozenset(hashes)
 
 if __name__ == "__main__":

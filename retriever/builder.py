@@ -1,9 +1,5 @@
-from langchain_community.vectorstores import Chroma
-from langchain_openai import OpenAIEmbeddings
-from ibm_watsonx_ai.metanames import EmbedTextParamsMetaNames
-from langchain_ibm import WatsonxEmbeddings
-from langchain_community.retrievers import BM25Retriever
-from langchain.retrievers import EnsembleRetriever
+from qdrant_client import QdrantClient, models
+from FlagEmbedding import BGEM3FlagModel, FlagReranker
 from config.settings import settings
 import logging
 
@@ -11,46 +7,126 @@ logger = logging.getLogger(__name__)
 
 class RetrieverBuilder:
     def __init__(self):
-        """Initialize the retriever builder with embeddings."""
-        embed_params = {
-            EmbedTextParamsMetaNames.TRUNCATE_INPUT_TOKENS: 3,
-            EmbedTextParamsMetaNames.RETURN_OPTIONS: {"input_text": True},
-        }
-
-        watsonx_embedding = WatsonxEmbeddings(
-            model_id="ibm/slate-125m-english-rtrvr-v2",
-            url="https://us-south.ml.cloud.ibm.com",
-            project_id="skills-network",
-            params=embed_params
-        )
-        self.embeddings = watsonx_embedding
         
-    def build_hybrid_retriever(self, docs):
-        """Build a hybrid retriever using BM25 and vector-based retrieval."""
+        self.model = BGEM3FlagModel('BAAI/bge-m3', use_fp16=True)
+        self.reranker = FlagReranker('BAAI/bge-reranker-v2-m3', use_fp16=True)
+        
+        self.collection_name = settings.DB_COLLECTION_NAME
+        self.clientDB = QdrantClient(path=settings.DB_PATH)
+        
+        if not self.clientDB.collection_exists(collection_name = self.collection_name):
+            self.clientDB.create_collection(
+                collection_name = self.collection_name,
+                vectors_config = {
+                    "dense": models.VectorParams(
+                        size = 1024,  
+                        distance = models.Distance.COSINE  
+                    )
+                },
+                sparse_vectors_config = {
+                    "sparse": models.SparseVectorParams()
+                }
+            )
+
+    def _make_vectors(self, doc):
+        
+        # the model generates both dense and sparse representations simultaneously
+        embeddings = self.model.encode([doc], return_dense=True, return_sparse=True)
+        
+        # dense vector
+        dense_vector = embeddings['dense_vecs'][0].tolist()
+        
+        # sparce dict
+        # BGE-M3 format: { 'word_id': weight } to Qdrant format: (indices & values)
+        sparse_output = embeddings['lexical_weights'][0]
+        sparse_kv = {
+            "indices": [int(k) for k in sparse_output.keys()],
+            "values": [float(v) for v in sparse_output.values()]
+        }
+        
+        return dense_vector, sparse_kv
+
+    def build_hybrid_retriever(self, documents):
+        
         try:
-            # Create Chroma vector store
-            vector_store = Chroma.from_documents(
-                documents=docs,
-                embedding=self.embeddings,
-                persist_directory=settings.CHROMA_DB_PATH
-            )
-            logger.info("Vector store created successfully.")
+            for idx, doc in enumerate(documents):
+                
+                metadata = doc.metadata
+                content = doc.page_content
+                
+                dense_vector, sparse_kv = self._make_vectors(content)
             
-            # Create BM25 retriever
-            bm25 = BM25Retriever.from_documents(docs)
-            logger.info("BM25 retriever created successfully.")
-            
-            # Create vector-based retriever
-            vector_retriever = vector_store.as_retriever(search_kwargs={"k": settings.VECTOR_SEARCH_K})
-            logger.info("Vector retriever created successfully.")
-            
-            # Combine retrievers into a hybrid retriever
-            hybrid_retriever = EnsembleRetriever(
-                retrievers=[bm25, vector_retriever],
-                weights=settings.HYBRID_RETRIEVER_WEIGHTS
-            )
-            logger.info("Hybrid retriever created successfully.")
-            return hybrid_retriever
+                self.clientDB.upload_points(
+                    collection_name = self.collection_name,
+                    points = [
+                        models.PointStruct(
+                            id = idx,
+                            vector = {
+                                "dense": dense_vector,
+                                "sparse": {
+                                    "indices": sparse_kv['indices'],
+                                    "values": sparse_kv['values']
+                                }
+                            },
+                            payload = {
+                                # "header 1": metadata["Header 1"],
+                                # "header 2": metadata["Header 2"],
+                                "text": content,
+                            }
+                        )
+                    ]
+                )
+            logger.info(f"Hybrid retriever created successfully, with {len(documents)} items in the collection")
+        
         except Exception as e:
             logger.error(f"Failed to build hybrid retriever: {e}")
             raise
+    
+    def hybrid_search(self, query_text, top_k=2):
+    
+        dense_vector, sparse_values = self._make_vectors(query_text)
+
+        results = self.clientDB.query_points(
+            collection_name = self.collection_name,
+            prefetch = [
+                # dense search
+                models.Prefetch(
+                    query = dense_vector,
+                    using = "dense",
+                    limit = top_k * 2
+                ),
+                # sparse search
+                models.Prefetch(
+                    query = models.SparseVector(**sparse_values),
+                    using = "sparse",
+                    limit = top_k * 2
+                )
+            ],
+            query = models.FusionQuery(
+                fusion = models.Fusion.RRF  # Reciprocal Rank Fusion for combining scores
+            ),
+            limit = top_k
+        )
+        
+        return results.points
+
+    def hybrid_search_with_rerank(self, query_text, top_k=2, initial_k=10):
+
+        candidates = self.hybrid_search(query_text, top_k=initial_k)
+        
+        if not candidates:
+            return []
+
+        pairs = [[query_text, f'{point.payload["header 1"]} {point.payload["text"]}'] for point in candidates]
+        
+        scores = self.reranker.compute_score(pairs, normalize=True)
+        
+        if isinstance(scores, float):
+            scores = [scores]
+
+        for point, score in zip(candidates, scores):
+            point.score = float(score)
+            
+        reranked_results = sorted(candidates, key=lambda x: x.score, reverse=True)
+        
+        return reranked_results[:top_k]

@@ -1,13 +1,14 @@
 import json  # Import for JSON serialization
-from ibm_watsonx_ai.foundation_models import ModelInference
-from ibm_watsonx_ai import Credentials, APIClient
+# from ibm_watsonx_ai.foundation_models import ModelInference
+# from ibm_watsonx_ai import Credentials, APIClient
+from langchain_ollama import ChatOllama
 from typing import Dict, List
-from langchain.schema import Document
+from langchain_core.documents import Document
 
-credentials = Credentials(
-                   url = "https://us-south.ml.cloud.ibm.com",
-                  )
-client = APIClient(credentials)
+# credentials = Credentials(
+#                    url = "https://us-south.ml.cloud.ibm.com",
+#                   )
+# client = APIClient(credentials)
 
 class VerificationAgent:
     def __init__(self):
@@ -16,15 +17,7 @@ class VerificationAgent:
         """
         # Initialize the WatsonX ModelInference
         print("Initializing VerificationAgent with IBM WatsonX ModelInference...")
-        self.model = ModelInference(
-            model_id="ibm/granite-4-h-small", 
-            credentials=credentials,
-            project_id="skills-network",
-            params={
-                "max_tokens": 200,            # Adjust based on desired response length
-                "temperature": 0.0,           # Remove randomness for consistency
-            }
-        )
+        self.model = ChatOllama(model="qwen2.5:7b", temperature=0.0)
         print("ModelInference initialized successfully.")
 
     def sanitize_response(self, response_text: str) -> str:
@@ -143,7 +136,7 @@ class VerificationAgent:
         print(f"VerificationAgent.check called with answer='{answer}' and {len(documents)} documents.")
 
         # Combine all document contents into one string without truncation
-        context = "\n\n".join([doc.page_content for doc in documents])
+        context = "\n\n".join([doc.payload["text"] for doc in documents])
         print(f"Combined context length: {len(context)} characters.")
 
         # Create a prompt for the LLM to verify the answer
@@ -153,8 +146,8 @@ class VerificationAgent:
         # Call the LLM to generate the verification report
         try:
             print("Sending prompt to the model...")
-            response = self.model.chat(
-                messages=[
+            response = self.model.invoke(
+                input=[
                     {
                         "role": "user",
                         "content": prompt  # Ensure content is a string
@@ -168,7 +161,7 @@ class VerificationAgent:
 
         # Extract and process the LLM's response
         try:
-            llm_response = response['choices'][0]['message']['content'].strip()
+            llm_response = response.content.strip()
             print(f"Raw LLM response:\n{llm_response}")
         except (IndexError, KeyError) as e:
             print(f"Unexpected response structure: {e}")

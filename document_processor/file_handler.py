@@ -12,7 +12,7 @@ from utils.logging import logger
 
 class DocumentProcessor:
     def __init__(self):
-        self.headers = [("#", "Header 1"), ("##", "Header 2")]
+        self.headers = [("#", "Header 1"), ("##", "Header 2"), ("###", "Header 3")]
         self.cache_dir = Path(settings.CACHE_DIR)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         

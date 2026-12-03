@@ -3,8 +3,9 @@ from typing import TypedDict, List, Dict
 from .research_agent import ResearchAgent
 from .verification_agent import VerificationAgent
 from .relevance_checker import RelevanceChecker
-from langchain.schema import Document
-from langchain.retrievers import EnsembleRetriever
+from langchain_core.documents import Document
+from retriever.builder import RetrieverBuilder
+# from langchain_classic.retrievers import EnsembleRetriever
 import logging
 
 logger = logging.getLogger(__name__)
@@ -15,7 +16,7 @@ class AgentState(TypedDict):
     draft_answer: str
     verification_report: str
     is_relevant: bool
-    retriever: EnsembleRetriever
+    retriever: RetrieverBuilder
 
 class AgentWorkflow:
     def __init__(self):
@@ -84,11 +85,11 @@ class AgentWorkflow:
         print(f"[DEBUG] _decide_after_relevance_check -> {decision}")
         return decision
     
-    def full_pipeline(self, question: str, retriever: EnsembleRetriever):
+    def full_pipeline(self, question: str, retriever: RetrieverBuilder):
         try:
             print(f"[DEBUG] Starting full_pipeline with question='{question}'")
-            documents = retriever.invoke(question)
-            logger.info(f"Retrieved {len(documents)} relevant documents (from .invoke)")
+            documents = retriever.hybrid_search(question) #.invoke(question)
+            logger.info(f"Retrieved {len(documents)} relevant documents")
 
             initial_state = AgentState(
                 question=question,
@@ -98,7 +99,6 @@ class AgentWorkflow:
                 is_relevant=False,
                 retriever=retriever
             )
-            
             final_state = self.compiled_workflow.invoke(initial_state)
             
             return {
